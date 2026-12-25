@@ -53,7 +53,7 @@ SHORT GetKeyState(int) { return g.numLock; }
 
 // The game's memory: a pool with other objects and light 1, whose part has the lamp's color among other things
 static struct { uint64_t storage; uint32_t stride, capacity, used, reserved; uint64_t pages, freeHead, slots; uint32_t mask, pad; } g_pool;
-alignas(16) static uint8_t g_objects[4][0x300], g_part[0x200], g_inner[0x200];
+alignas(16) static uint8_t g_objects[4][0x300], g_part[0x200], g_inner[0x200], g_other[0x200], g_otherInner[0x200];
 static uint32_t g_slots[4];
 static uint64_t g_poolAt;
 static void setLamp(uint8_t color, uint8_t noise) { g_inner[0x14] = uint8_t(color << 2 | (noise & 3)); g_inner[0x40] = noise; }
@@ -67,6 +67,9 @@ static void buildMemory() {
     };
     place(0, 100, -200, 3); place(2, 1770.82f, 1138.18f, 2.5f);
     const uint64_t part = reinterpret_cast<uint64_t>(g_part), inner = reinterpret_cast<uint64_t>(g_inner), bad = 0x12345678;
+    place(3, 1734.8f, 1102.4f, 2.5f);  // light 3, laid out the same
+    const uint64_t other = reinterpret_cast<uint64_t>(g_other), otherInner = reinterpret_cast<uint64_t>(g_otherInner);
+    std::memcpy(g_objects[3] + 0x58, &other, 8); std::memcpy(g_other + 0x1A0, &otherInner, 8);
     std::memcpy(g_objects[2] + 0x58, &part, 8); std::memcpy(g_objects[2] + 0x60, &bad, 8); std::memcpy(g_part + 0x1A0, &inner, 8);
     g_pool = {reinterpret_cast<uint64_t>(g_objects), 0x300, 4, 2, 0, 0, 0, reinterpret_cast<uint64_t>(g_slots), 0x80000000u, 0};
     g_poolAt = reinterpret_cast<uint64_t>(&g_pool);
@@ -82,7 +85,8 @@ BOOL memRead(const void* address, void* out, size_t size) {
         return a >= b && a + size <= b + n;
     };
     if (!in(&g_poolAt, 8) && !in(&g_pool, sizeof(g_pool)) && !in(g_objects, sizeof(g_objects)) && !in(g_slots, sizeof(g_slots)) &&
-        !in(g_part, sizeof(g_part)) && !in(g_inner, sizeof(g_inner))) return FALSE;
+        !in(g_part, sizeof(g_part)) && !in(g_inner, sizeof(g_inner)) &&
+        !in(g_other, sizeof(g_other)) && !in(g_otherInner, sizeof(g_otherInner))) return FALSE;
     std::memcpy(out, address, size);
     return TRUE;
 }
@@ -349,7 +353,12 @@ int main() {
         see(2, 1); CHECK(logged("PROBE fits") == 0); see(0, 1); see(2, 3); see(0, 2); see(1, 0); see(1, 3); see(2, 2);
         CHECK(noted("7 marks, 1 places fit") == 1); CHECK(drawn("1 fit"));
         CHECK(logged("PROBE fits E>58>1A0+14 bits 0C: green 00 amber 04 red 08") >= 1);
-        press(VK_NUMPAD5); press(VK_NUMPAD4); press(VK_NUMPAD4); CHECK(logged("PROBE slow E>58>1A0+14") >= 1);
+        press(VK_NUMPAD6); CHECK(logged("PROBE slow E>58>1A0+14") >= 1);
+        g_otherInner[0x14] = 2 << 2;  // light 3 looks green to the player, but its memory says red
+        press(VK_NUMPAD6); CHECK(drawn("probe light 3, 0 marks"));
+        press(VK_NUMPAD2); press(VK_NUMPAD5);
+        CHECK(noted("light 3 looks green, 1 marks, 0 places fit") == 1);
+        CHECK(logged("PROBE compare light 3 says red (08) at light 1's place E>58>1A0+14 bits 0C") == 1);
         CHECK(logged("Light 2 wasn't found") == 1 || noted("Light 2 wasn't found") == 1);
     }
     std::printf("%d checks failed\n", g_failed);

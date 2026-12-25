@@ -1,10 +1,12 @@
 #include "mod.h"
 
+#include <iterator>
+
 #include "overlay.h"
 
 namespace {
 
-constexpr char kVersion[] = "0.7.0";
+constexpr char kVersion[] = "0.7.1";
 constexpr Vec kCenter = {1748.6f, 1124.0f, 3.6f};  // Thompson Ave and D St
 constexpr float kRange = 150;                      // the fix works this far from it
 constexpr float kOurs = 40;                        // a node this near to it belongs to the junction to fix
@@ -138,22 +140,33 @@ void Mod::probe(int light) {
     if (!near_) return say("Go to Thompson Ave and D St first");
     const game::Prop& prop = g_props[light - 1];
     const std::vector<Probe::Root> roots = game::probeRoots(prop, [this](const std::string& text) { log(text); });
+    probe_.start(light, roots);  // also without any, so that the menu can go on to the next light
     if (roots.empty()) return say(format("Light %d wasn't found in memory", light));
-    probe_.start(light, roots);
+    candidates_ = probe_.places(light).size();
     probeReportAt_ = now_ + kProbeReportEvery;
     log(format("PROBE light %d %s, %zu blocks", light, prop.model, probe_.blocks()));
 }
 
 void Mod::lampsLook(int color) {
-    if (!probe_.light()) return say("Pick a light at Lamp probe first");
+    if (!probe_.blocks()) return say("Pick a light at Lamp probe first");
     probe_.mark(color, now_);
-    const std::vector<std::string> found = probe_.candidates();
+    const int light = probe_.light();
+    const std::vector<Probe::Place> found = probe_.places(light);
     candidates_ = found.size();
-    const junction::Junction* j = ours();
-    say(format("PROBE light %d looks %s, %zu marks, %zu places fit", probe_.light(), junction::nameOf(color), probe_.marks(),
-               found.size()));
-    if (j) log("PROBE nodes: " + j->line());
-    for (size_t i = 0; i < found.size() && i < kProbeLines; ++i) log("PROBE fits " + found[i]);
+    say(format("PROBE light %d looks %s, %zu marks, %zu places fit", light, junction::nameOf(color), probe_.marks(), found.size()));
+    if (const junction::Junction* j = ours()) log("PROBE nodes: " + j->line());
+    for (size_t i = 0; i < found.size() && i < kProbeLines; ++i) log("PROBE fits " + Probe::describe(found[i]));
+    // What the places that fit another light say about this one: does it know the color it should have?
+    for (int other = 1; other <= static_cast<int>(std::size(g_props)); ++other) {
+        if (other == light) continue;
+        const std::vector<Probe::Place> places = probe_.places(other);
+        for (size_t i = 0; i < places.size() && i < kProbeLines; ++i) {
+            int raw = -1;
+            const int says = probe_.colorAt(places[i], &raw);
+            log(format("PROBE compare light %d says %s (%02X) at light %d's place ", light, says < 0 ? "nothing" : junction::nameOf(says),
+                       raw & 0xFF, other) + Probe::describe(places[i]));
+        }
+    }
 }
 
 void Mod::reportProbe(int now) {

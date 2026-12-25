@@ -22,17 +22,26 @@ public:
     explicit Probe(Memory& memory) : memory_(memory) {}
 
     void start(int light, const std::vector<Root>& roots);
-    void stop() { light_ = 0; }
+    void stop();
     int light() const { return light_; }  // 0: off
     void step(int now);                   // each frame, reads a part
 
     // The player sees COLOR on the light now. Kept when another light is probed, so the lights can be compared.
     void mark(int color, int now);
     size_t blocks() const { return blocks_.size(); }
-    size_t marks() const { return marks_.size(); }
+    size_t marks() const;  // of this light
 
-    // The places whose bits were always the same for a color, and not the same for all colors
-    std::vector<std::string> candidates() const;
+    // A place whose bits were always the same for a color, and not the same for all colors
+    struct Place {
+        std::string path;
+        size_t offset = 0;
+        int bits = 0;
+        std::array<int, 3> value = {-1, -1, -1};  // for each color, -1 when it wasn't seen
+    };
+    std::vector<Place> places(int light) const;
+    static std::string describe(const Place& place);
+    // The color that a place found on another light gave for this light at the last mark, -1 when it says none
+    int colorAt(const Place& place, int* raw) const;
     // The places that change as rarely as a light does, with when they changed to what
     std::vector<std::string> slowChanges(int now) const;
 
@@ -46,7 +55,7 @@ private:
         std::vector<uint16_t> changes;                // how often each byte changed
         std::map<size_t, std::vector<Change>> last;   // of the bytes that changed only a few times
     };
-    struct Mark { int color; std::map<std::string, std::vector<uint8_t>> bytes; };
+    struct Mark { int light, color; std::map<std::string, std::vector<uint8_t>> bytes; };
 
     void look(Block& block, int now);
 

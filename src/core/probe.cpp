@@ -37,6 +37,11 @@ void Probe::start(int light, const std::vector<Root>& roots) {
     }
 }
 
+void Probe::stop() {
+    light_ = 0;
+    blocks_.clear();
+}
+
 void Probe::look(Block& b, int now) {
     std::vector<uint8_t> bytes(b.bytes.size());
     if (!memory_.read(b.address, bytes.data(), bytes.size())) return;
@@ -59,6 +64,7 @@ void Probe::step(int now) {
 void Probe::mark(int color, int now) {
     if (!light_) return;
     Mark m;
+    m.light = light_;
     m.color = color;
     for (Block& b : blocks_) {
         look(b, now);
@@ -68,41 +74,73 @@ void Probe::mark(int color, int now) {
     if (marks_.size() > kMarksKept) marks_.erase(marks_.begin());
 }
 
-std::vector<std::string> Probe::candidates() const {
-    std::vector<std::string> found;
+size_t Probe::marks() const {
+    size_t count = 0;
+    for (const Mark& m : marks_) count += m.light == light_;
+    return count;
+}
+
+std::vector<Probe::Place> Probe::places(int light) const {
+    std::vector<Place> found;
+    std::vector<const Mark*> marks;
     std::array<bool, 3> seen{};
-    for (const Mark& m : marks_) seen[static_cast<size_t>(m.color)] = true;
+    for (const Mark& m : marks_) {
+        if (m.light != light) continue;
+        marks.push_back(&m);
+        seen[static_cast<size_t>(m.color)] = true;
+    }
     if (seen[0] + seen[1] + seen[2] < 2) return found;
-    for (const auto& [path, first] : marks_.front().bytes) {
+    for (const auto& [path, first] : marks.front()->bytes) {
         std::vector<const std::vector<uint8_t>*> each;
-        for (const Mark& m : marks_) {
-            const auto it = m.bytes.find(path);
-            if (it != m.bytes.end() && it->second.size() == first.size()) each.push_back(&it->second);
+        for (const Mark* m : marks) {
+            const auto it = m->bytes.find(path);
+            if (it != m->bytes.end() && it->second.size() == first.size()) each.push_back(&it->second);
         }
-        if (each.size() != marks_.size()) continue;
+        if (each.size() != marks.size()) continue;
         for (size_t i = 0; i < first.size(); ++i) {
-            std::array<int, 3> value = {-1, -1, -1};
-            int steady = 0xFF;  // the bits that never differ within a color
+            Place p;
+            p.path = path;
+            p.offset = i;
+            p.bits = 0xFF;  // the bits that never differ within a color
             for (size_t k = 0; k < each.size(); ++k) {
-                int& v = value[static_cast<size_t>(marks_[k].color)];
+                int& v = p.value[static_cast<size_t>(marks[k]->color)];
                 const int now = (*each[k])[i];
                 if (v < 0) v = now;
-                steady &= ~(v ^ now);
+                p.bits &= ~(v ^ now);
             }
             int differs = 0;
-            for (const int a : value)
-                for (const int b : value)
+            for (const int a : p.value)
+                for (const int b : p.value)
                     if (a >= 0 && b >= 0) differs |= a ^ b;
-            if (const int bits = steady & differs) {
-                std::string text = format("%s+%zX bits %02X:", path.c_str(), i, bits);
-                for (int c = 0; c < 3; ++c)
-                    if (value[static_cast<size_t>(c)] >= 0)
-                        text += format(" %s %02X", junction::nameOf(c), value[static_cast<size_t>(c)] & bits);
-                found.push_back(text);
-            }
+            p.bits &= differs;
+            if (p.bits) found.push_back(std::move(p));
         }
     }
     return found;
+}
+
+std::string Probe::describe(const Place& p) {
+    std::string text = format("%s+%zX bits %02X:", p.path.c_str(), p.offset, p.bits);
+    for (int c = 0; c < 3; ++c)
+        if (p.value[static_cast<size_t>(c)] >= 0)
+            text += format(" %s %02X", junction::nameOf(c), p.value[static_cast<size_t>(c)] & p.bits);
+    return text;
+}
+
+int Probe::colorAt(const Place& p, int* raw) const {
+    *raw = -1;
+    if (marks_.empty() || marks_.back().light != light_) return -1;
+    const auto it = marks_.back().bytes.find(p.path);
+    if (it == marks_.back().bytes.end() || p.offset >= it->second.size()) return -1;
+    *raw = it->second[p.offset];
+    int color = -1;
+    for (int c = 0; c < 3; ++c) {
+        const int v = p.value[static_cast<size_t>(c)];
+        if (v < 0 || ((v ^ *raw) & p.bits)) continue;
+        if (color >= 0) return -1;  // the place doesn't tell these two apart
+        color = c;
+    }
+    return color;
 }
 
 std::vector<std::string> Probe::slowChanges(int now) const {
