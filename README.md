@@ -47,10 +47,12 @@ to test the fix.
 The lamps don't always show what the junction's nodes say, and no native gives a lamp's color. The lamp probe looks for
 the place in the game's memory that does. It only reads, and only while it's on:
 
-1. Pick a light at "Lamp probe" with Num 4 and Num 6. The numbers are drawn at the poles.
-2. Each time its lamps change, pick the color you see with "Its lamps look ... now".
-3. `junction-fix.log` gets the places that fit. A few marks of each color leave only a few.
-4. Then mark another light: the log also gets what those places say about it.
+1. Turn on "Lamp probe" and stay near the junction. It watches all four lights by itself. After about three rounds of the
+   lights the panel shows what it found, such as `light 1, node red` and `4 red`.
+2. When the northbound lamps show another color than their node, pick the color you see with "Northbound lamps look ... now".
+3. Drive about six blocks away and come back. The probe goes on by itself and keeps what it found.
+4. "Test: reload the northbound light" takes that light out of the world for a second and puts it back.
+5. `junction-fix.log` has the places that follow the nodes, and each time one of them disagrees with its node.
 
 Keep NumLock on: without it Num 0 is Insert, ViceHook's key to reload all plugins. While the menu is open these keys
 don't reach the game or ViceMenu.

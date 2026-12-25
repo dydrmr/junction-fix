@@ -22,7 +22,7 @@ struct World {
     Vec player = {1750, 1120, 3.6f};
     TestNode nodes[4] = {{1748, 1100, 0, 2, 30}, {1770, 1124, 90, 0, 12}, {1748, 1150, 180, 2, 30}, {1725, 1124, 270, 3, -1}};
     bool gone = false, debug = false, sectioned = false;
-    int clears = 0, holds = 0, reads = 0, highestAsked = -1, lastHoldMs = 0;
+    int hides = 0, shows = 0, clears = 0, holds = 0, reads = 0, highestAsked = -1, lastHoldMs = 0;
     int heldUntil = 0;       // the game's forced light
     bool holdSwitches = false;  // asking for green gives green
     std::vector<int> heldNodes;
@@ -53,7 +53,7 @@ SHORT GetKeyState(int) { return g.numLock; }
 
 // The game's memory: a pool with other objects and light 1, whose part has the lamp's color among other things
 static struct { uint64_t storage; uint32_t stride, capacity, used, reserved; uint64_t pages, freeHead, slots; uint32_t mask, pad; } g_pool;
-alignas(16) static uint8_t g_objects[4][0x300], g_part[0x200], g_inner[0x200], g_other[0x200], g_otherInner[0x200];
+alignas(16) static uint8_t g_objects[4][0x300], g_part[0x200], g_inner[0x200], g_other[0x200], g_otherInner[0x200], g_shared[0x200];
 static uint32_t g_slots[4];
 static uint64_t g_poolAt;
 static void setLamp(uint8_t color, uint8_t noise) { g_inner[0x14] = uint8_t(color << 2 | (noise & 3)); g_inner[0x40] = noise; }
@@ -71,6 +71,8 @@ static void buildMemory() {
     const uint64_t other = reinterpret_cast<uint64_t>(g_other), otherInner = reinterpret_cast<uint64_t>(g_otherInner);
     std::memcpy(g_objects[3] + 0x58, &other, 8); std::memcpy(g_other + 0x1A0, &otherInner, 8);
     std::memcpy(g_objects[2] + 0x58, &part, 8); std::memcpy(g_objects[2] + 0x60, &bad, 8); std::memcpy(g_part + 0x1A0, &inner, 8);
+    const uint64_t shared = reinterpret_cast<uint64_t>(g_shared);  // both lights lead to it
+    std::memcpy(g_objects[2] + 0x90, &shared, 8); std::memcpy(g_objects[3] + 0x90, &shared, 8);
     g_pool = {reinterpret_cast<uint64_t>(g_objects), 0x300, 4, 2, 0, 0, 0, reinterpret_cast<uint64_t>(g_slots), 0x80000000u, 0};
     g_poolAt = reinterpret_cast<uint64_t>(&g_pool);
 }
@@ -86,7 +88,8 @@ BOOL memRead(const void* address, void* out, size_t size) {
     };
     if (!in(&g_poolAt, 8) && !in(&g_pool, sizeof(g_pool)) && !in(g_objects, sizeof(g_objects)) && !in(g_slots, sizeof(g_slots)) &&
         !in(g_part, sizeof(g_part)) && !in(g_inner, sizeof(g_inner)) &&
-        !in(g_other, sizeof(g_other)) && !in(g_otherInner, sizeof(g_otherInner))) return FALSE;
+        !in(g_other, sizeof(g_other)) && !in(g_otherInner, sizeof(g_otherInner)) &&
+        !in(g_shared, sizeof(g_shared))) return FALSE;
     std::memcpy(out, address, size);
     return TRUE;
 }
@@ -144,6 +147,8 @@ uint64_t* nativeCall() {
         case 0x6DEF2C9A2589560C: g_ret[0] = 0xA1D170E5B4F1ACE5; break;  // GET_ENTITY_MODEL
         case 0x91D0AAF83DCF226A: put(0, 1.5707964f); break;             // GET_ENTITY_HEADING
         case 0xD1F0E9882BD42914: g_ret[0] = 1; break;                   // DOES_ENTITY_EXIST
+        case 0x04C3BBD9F967B74C: CHECK(g_args.size() == 6 && g_args[3] == 0xA1D170E5B4F1ACE5); ++g.hides; break;
+        case 0x8909DEC5C0C7567A: CHECK(g_args.size() == 5 && g_args[3] == 0xA1D170E5B4F1ACE5); ++g.shows; break;
         default: break;
     }
     return g_ret;
@@ -260,9 +265,9 @@ int main() {
         press(VK_NUMPAD4); CHECK(logged("FIX turned off") == 1); CHECK(drawn("fix off"));
         press(VK_NUMPAD6); CHECK(logged("FIX turned on") == 1);
         press(VK_NUMPAD5); CHECK(logged("FIX turned off") == 2); press(VK_NUMPAD5);
-        for (int i = 0; i < 5; ++i) press(VK_NUMPAD8);  // up from the top is the last one
+        for (int i = 0; i < 6; ++i) press(VK_NUMPAD8);  // up from the top is the last one
         press(VK_NUMPAD5); CHECK(noted("TEST stopped") == 1);
-        for (int i = 0; i < 6; ++i) press(VK_NUMPAD2);
+        for (int i = 0; i < 7; ++i) press(VK_NUMPAD2);
         press(VK_NUMPAD5); CHECK(!drawn("0 red")); CHECK(drawn("Debug view"));
         press(VK_NUMPAD0); CHECK(g.texts.empty()); CHECK(g.owners.empty()); CHECK(g.blocked.empty());
         press(VK_PRIOR); press(VK_PRIOR); CHECK(g.owners.empty());  // Page Up closes it too
@@ -339,27 +344,48 @@ int main() {
         load(true); pass(2000); g.gone = true; pass(1000); CHECK(logged("node 0 is gone") == 1); CHECK(drawn("no lights found"));
         g.gone = false; g.time = 1000; frame(); stick(15000); CHECK(g.clears == 0); stick(8000); CHECK(g.clears == 1);
     }
-    {   // The lamp probe finds the bits that follow what the player sees, not the nodes
-        load(true); buildMemory(); pass(2000); setLamp(2, 1);
+    {   // The lamp probe finds the bits that follow the node, and tells when they stop doing so
+        load(true); buildMemory(); pass(2000);
         press(VK_PRIOR); for (int i = 0; i < 6; ++i) press(VK_NUMPAD2);
-        press(VK_NUMPAD5); CHECK(noted("Pick a light") == 1);
-        press(VK_NUMPAD8); press(VK_NUMPAD6); CHECK(logged("PROBE light 1 trafficlight_08a, 3 blocks") == 1); CHECK(drawn("light 1"));
-        const auto see = [](int color, uint8_t noise) {
-            setLamp(uint8_t(color), noise); pass(100);
-            for (int i = 0; i <= color; ++i) press(VK_NUMPAD2);
-            press(VK_NUMPAD5);
-            for (int i = 0; i <= color; ++i) press(VK_NUMPAD8);
+        press(VK_NUMPAD5); CHECK(noted("Turn on the lamp probe") == 1);
+        press(VK_NUMPAD8); press(VK_NUMPAD5);
+        CHECK(logged("light 2 isn't loaded") == 1); CHECK(logged("light 1 isn't loaded") == 0); CHECK(logged("game's lookup of an entity") == 2);
+        uint8_t noise = 0;
+        const auto show = [&](int color, int lamp) {
+            g.nodes[0].light = color; g.nodes[0].seconds = 9; g.nodes[3].light = color; g.nodes[3].seconds = 9;
+            for (int t = 0; t < 4000; t += 200) {
+                pass(200); if (t == 400) { setLamp(uint8_t(lamp), noise); g_otherInner[0x14] = uint8_t(color << 2); }
+                g_inner[0x14] = uint8_t((g_inner[0x14] & 0x0C) | (++noise & 3)); g_inner[0x40] = noise; g_shared[0x20] = uint8_t(color);
+            }
         };
-        see(2, 1); CHECK(logged("PROBE fits") == 0); see(0, 1); see(2, 3); see(0, 2); see(1, 0); see(1, 3); see(2, 2);
-        CHECK(noted("7 marks, 1 places fit") == 1); CHECK(drawn("1 fit"));
-        CHECK(logged("PROBE fits E>58>1A0+14 bits 0C: green 00 amber 04 red 08") >= 1);
-        press(VK_NUMPAD6); CHECK(logged("PROBE slow E>58>1A0+14") >= 1);
-        g_otherInner[0x14] = 2 << 2;  // light 3 looks green to the player, but its memory says red
-        press(VK_NUMPAD6); CHECK(drawn("probe light 3, 0 marks"));
+        const auto cycle = [&](int lamp) { for (const int c : {2, 0, 1}) show(c, lamp < 0 ? c : lamp); };
+        cycle(-1); cycle(-1); CHECK(logged("follows its node") == 0);
+        cycle(-1); CHECK(logged("PROBE light 1 follows its node at E>58>1A0+14 bits 0C: green 00 amber 04 red 08") == 1);
+        CHECK(logged("PROBE light 3 follows its node at E>58>1A0+14") == 1); CHECK(logged("PROBE light 1 follows") == 2); CHECK(logged("(shared by lights)") == 1);
+        CHECK(logged("disagrees") == 0); show(2, 2); CHECK(drawn("light 1, node red")); CHECK(drawn("1 red"));
+        show(2, 0);  // the lamp stays green
+        CHECK(logged("PROBE light 1 disagrees: its node is red, its memory says 1 green") == 1); CHECK(logged("light 3 disagrees") == 0); CHECK(logged("1 green, 1 red") == 0);
+        CHECK(drawn("1 green"));
         press(VK_NUMPAD2); press(VK_NUMPAD5);
-        CHECK(noted("light 3 looks green, 1 marks, 0 places fit") == 1);
-        CHECK(logged("PROBE compare light 3 says red (08) at light 1's place E>58>1A0+14 bits 0C") == 1);
-        CHECK(logged("Light 2 wasn't found") == 1 || noted("Light 2 wasn't found") == 1);
+        CHECK(noted("The northbound lamps look green, their node is red, memory says 1 green") == 1);
+        CHECK(logged("PROBE light 1 reads") == 3);
+        g_otherInner[0x14] = 3 << 2; const auto odd = [&](int c) {  // light 3's place gets values it never had
+            g.nodes[3].light = c; pass(3000);
+        };
+        odd(0); odd(2); odd(0); CHECK(logged("light 3 dropped a place") == 1);
+        press(VK_NUMPAD2); press(VK_NUMPAD2); press(VK_NUMPAD2); press(VK_NUMPAD5); CHECK(g.hides == 1 && g.shows == 0);
+        CHECK(logged("PROBE before the reload: light 1, node red, memory says 1 green") == 1);
+        g_objects[2][0x30] = 3; pass(2500); CHECK(g.hides == 1 && g.shows == 1);
+        CHECK(logged("a light was loaded or unloaded") == 1); CHECK(logged("light 1 isn't loaded") == 1);
+        g_objects[2][0x30] = 4; pass(2500); CHECK(logged("a light was loaded or unloaded") == 2); CHECK(drawn("1 green"));
+        // Away and back: what was found is kept, and a lamp frozen by the trip is told apart at once
+        g.player = {1750, 1700, 3.6f}; pass(1000); CHECK(logged("PROBE driving away: light 1, node red, memory says 1 green") == 1);
+        const size_t quiet = logged("PROBE"); pass(5000); CHECK(logged("PROBE") == int(quiet));
+        const int before = logged("PROBE light 1 disagrees"); g.player = {1750, 1120, 3.6f}; pass(6000);
+        CHECK(logged("PROBE light 1 disagrees") == before + 1); CHECK(drawn("light 1, node red")); CHECK(drawn("1 green"));
+        press(VK_NUMPAD5); g.player = {1750, 1700, 3.6f}; pass(100); CHECK(g.hides == 2 && g.shows == 2);
+        g.player = {1750, 1120, 3.6f}; pass(1000);
+        g.debug = false; pass(1100); const size_t lines = g.log.size(); pass(3000); CHECK(g.log.size() == lines);
     }
     std::printf("%d checks failed\n", g_failed);
     return g_failed != 0;

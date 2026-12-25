@@ -6,7 +6,7 @@
 
 namespace {
 
-constexpr char kVersion[] = "0.7.1";
+constexpr char kVersion[] = "0.7.2";
 constexpr Vec kCenter = {1748.6f, 1124.0f, 3.6f};  // Thompson Ave and D St
 constexpr float kRange = 150;                      // the fix works this far from it
 constexpr float kOurs = 40;                        // a node this near to it belongs to the junction to fix
@@ -15,7 +15,8 @@ constexpr int kPlacesAFrame = 20;
 constexpr float kForget = 150;                     // metres from the player at which a junction is dropped
 constexpr int kReportEvery = 10000, kPropsEvery = 2000, kConfigEvery = 1000;
 constexpr int kProbeReportEvery = 60000;
-constexpr size_t kProbeLines = 80;              // of each list in the log
+constexpr int kProbeCheckEvery = 2000;
+constexpr int kHideFor = 1000;
 constexpr int kMenuKey = VK_PRIOR;                 // Page Up
 
 struct MenuKey { DWORD vk; Menu::Key key; };
@@ -38,6 +39,8 @@ std::vector<Vec> makeGrid() {
             if (x * x + y * y <= kArea * kArea) grid.push_back({x, y, 0});
     return grid;
 }
+
+constexpr int kFacing[Probe::kLights] = {0, 6, 3, 5};  // a node each light faces
 
 }  // namespace
 
@@ -76,7 +79,8 @@ void Mod::setDebug(bool on) {
         return;
     }
     closeMenu();
-    probe_.stop();
+    probe(false);
+    showLight();
     if (fix_.forcing()) fix_.stopForcing(ours());
     if (!fix_.on()) fix_.turn(true, ours());  // without the menu nothing could turn it on again
 }
@@ -89,11 +93,11 @@ void Mod::buildMenu() {
     menu_.add(Menu::command("Test: force a stuck light", [this] { fix_.force(ours(), false, now_); }));
     menu_.add(Menu::command("Test: force it every second", [this] { fix_.force(ours(), true, now_); }));
     menu_.add(Menu::command("Stop test, clear forced lights", [this] { fix_.stopForcing(ours()); }));
-    menu_.add({"Lamp probe", [this](int light) { probe(light); }, {"off", "light 1", "light 2", "light 3", "light 4"},
-               [this] { return probe_.light(); }});
-    menu_.add(Menu::command("Its lamps look green now", [this] { lampsLook(junction::Green); }));
-    menu_.add(Menu::command("Its lamps look amber now", [this] { lampsLook(junction::Amber); }));
-    menu_.add(Menu::command("Its lamps look red now", [this] { lampsLook(junction::Red); }));
+    menu_.add(Menu::onOff("Lamp probe", [this] { return probing_; }, [this](bool on) { probe(on); }));
+    menu_.add(Menu::command("Northbound lamps look green now", [this] { lampsLook(junction::Green); }));
+    menu_.add(Menu::command("Northbound lamps look amber now", [this] { lampsLook(junction::Amber); }));
+    menu_.add(Menu::command("Northbound lamps look red now", [this] { lampsLook(junction::Red); }));
+    menu_.add(Menu::command("Test: reload the northbound light", [this] { reloadLight(); }));
 }
 
 void Mod::onKey(DWORD key) {
@@ -133,47 +137,93 @@ void Mod::handleKeys() {
 
 // ---- the lamp probe ---------------------------------------------------------------------------------------------
 
-void Mod::probe(int light) {
-    if (probe_.light()) reportProbe(now_);
+void Mod::probe(bool on) {
+    probing_ = on;
     probe_.stop();
-    if (!light) return;
-    if (!near_) return say("Go to Thompson Ave and D St first");
-    const game::Prop& prop = g_props[light - 1];
-    const std::vector<Probe::Root> roots = game::probeRoots(prop, [this](const std::string& text) { log(text); });
-    probe_.start(light, roots);  // also without any, so that the menu can go on to the next light
-    if (roots.empty()) return say(format("Light %d wasn't found in memory", light));
-    candidates_ = probe_.places(light).size();
-    probeReportAt_ = now_ + kProbeReportEvery;
-    log(format("PROBE light %d %s, %zu blocks", light, prop.model, probe_.blocks()));
+    if (on && near_) startProbe();
 }
 
-void Mod::lampsLook(int color) {
-    if (!probe_.blocks()) return say("Pick a light at Lamp probe first");
-    probe_.mark(color, now_);
-    const int light = probe_.light();
-    const std::vector<Probe::Place> found = probe_.places(light);
-    candidates_ = found.size();
-    say(format("PROBE light %d looks %s, %zu marks, %zu places fit", light, junction::nameOf(color), probe_.marks(), found.size()));
-    if (const junction::Junction* j = ours()) log("PROBE nodes: " + j->line());
-    for (size_t i = 0; i < found.size() && i < kProbeLines; ++i) log("PROBE fits " + Probe::describe(found[i]));
-    // What the places that fit another light say about this one: does it know the color it should have?
-    for (int other = 1; other <= static_cast<int>(std::size(g_props)); ++other) {
-        if (other == light) continue;
-        const std::vector<Probe::Place> places = probe_.places(other);
-        for (size_t i = 0; i < places.size() && i < kProbeLines; ++i) {
-            int raw = -1;
-            const int says = probe_.colorAt(places[i], &raw);
-            log(format("PROBE compare light %d says %s (%02X) at light %d's place ", light, says < 0 ? "nothing" : junction::nameOf(says),
-                       raw & 0xFF, other) + Probe::describe(places[i]));
+void Mod::startProbe() {
+    probed_ = {};
+    Probe::Roots roots;
+    for (size_t i = 0; i < roots.size(); ++i) {
+        log(format("PROBE light %zu %s", i + 1, g_props[i].model));
+        roots[i] = game::probeRoots(g_props[i], [this](const std::string& text) { log(text); });
+        if (!roots[i].empty()) probed_[i] = roots[i].front().address;
+        else log(format("PROBE light %zu isn't loaded", i + 1));
+    }
+    probe_.start(roots);
+    probeReportAt_ = now_ + kProbeReportEvery;
+    probeCheckAt_ = now_ + kProbeCheckEvery;
+}
+
+Probe::Colors Mod::nodeColors() const {
+    Probe::Colors colors;
+    colors.fill(junction::NoLight);
+    if (const junction::Junction* j = ours()) {
+        for (size_t i = 0; i < colors.size(); ++i) {
+            const auto node = j->nodes.find(kFacing[i]);
+            if (node != j->nodes.end()) colors[i] = node->second.light;
         }
     }
+    return colors;
 }
 
-void Mod::reportProbe(int now) {
+void Mod::stepProbe(int now) {
+    if (!probing_) return;
+    if (!probe_.on()) startProbe();  // back from a drive
+    if (now >= probeCheckAt_) {  // the game loads and drops the lights as it likes
+        probeCheckAt_ = now + kProbeCheckEvery;
+        bool same = true;
+        for (size_t i = 0; i < probed_.size(); ++i)
+            same &= probed_[i] ? game::isStillAt(probed_[i], g_props[i].pos) : !game::isLoaded(g_props[i]);
+        if (!same) {
+            log("PROBE a light was loaded or unloaded, starting again");
+            startProbe();
+        }
+    }
+    probe_.step(now, nodeColors(), [this](const std::string& text) { log(text); });
+    if (now < probeReportAt_) return;
     probeReportAt_ = now + kProbeReportEvery;
-    const std::vector<std::string> slow = probe_.slowChanges(now);
-    log(format("PROBE light %d, %zu places change slowly. Seconds ago and the new value of each:", probe_.light(), slow.size()));
-    for (size_t i = 0; i < slow.size() && i < kProbeLines; ++i) log("PROBE slow " + slow[i]);
+    for (int i = 0; i < Probe::kLights; ++i) log(format("PROBE light %d: ", i + 1) + probe_.progress(i));
+}
+
+void Mod::logProbe(const char* when) {
+    const Probe::Colors nodes = nodeColors();
+    for (int i = 0; i < Probe::kLights; ++i)
+        log(format("PROBE %s: light %d, node %s, memory says ", when, i + 1, junction::nameOf(nodes[static_cast<size_t>(i)])) +
+            Probe::describe(probe_.votes(i)));
+}
+
+// Takes the northbound light out of the world for a second, in case its lamps work again when the game loads it anew
+void Mod::reloadLight() {
+    if (!near_) return say("Go to Thompson Ave and D St first");
+    if (showLightAt_) return;
+    if (probe_.on()) logProbe("before the reload");
+    game::hideProp(g_props[0], true);
+    showLightAt_ = now_ + kHideFor;
+    say("TEST reloading the northbound light");
+}
+
+void Mod::showLight() {
+    if (!showLightAt_) return;
+    showLightAt_ = 0;
+    game::hideProp(g_props[0], false);
+    log("TEST the northbound light is back");
+}
+
+// What the player sees at light 1, beside all that the probe reads there, also at the places it found at other lights
+void Mod::lampsLook(int color) {
+    if (!probe_.on()) return say("Turn on the lamp probe first");
+    const int node = nodeColors()[0];
+    say(format("The northbound lamps look %s, their node is %s, memory says ", junction::nameOf(color), junction::nameOf(node)) +
+        Probe::describe(probe_.votes(0)));
+    for (const Probe::Place& p : probe_.places()) {
+        int raw = -1;
+        const int says = probe_.colorAt(p, 0, &raw);
+        log(format("PROBE light 1 reads %02X, %s, at light %d's place ", raw & 0xFF, says < 0 ? "none" : junction::nameOf(says), p.light + 1) +
+            Probe::describe(p));
+    }
 }
 
 // ---- the junctions ----------------------------------------------------------------------------------------------
@@ -271,6 +321,7 @@ void Mod::watch(junction::Junction& j, int now) {
 void Mod::reset() {
     fix_.letGo(ours());
     probe_.stop();
+    showLight();
     junctions_.clear();
     cell_ = 0;
     searchAt_ = snapshotAt_ = propsAt_ = 0;
@@ -278,6 +329,7 @@ void Mod::reset() {
 
 void Mod::unload() {
     fix_.letGo(ours());
+    showLight();
     if (inputOwner_) inputOwnerPop(inputOwner_);
 }
 
@@ -303,7 +355,9 @@ void Mod::frame() {
     if (close != near_) {
         if (!close) {
             fix_.letGo(ours());
+            if (probe_.on()) logProbe("driving away");
             probe_.stop();
+            showLight();
         }
         near_ = close;
         cell_ = 0;
@@ -318,8 +372,8 @@ void Mod::frame() {
         anyStuck_ = false;
     }
     if (close) fix_.run(ours(), now);
-    probe_.step(now);
-    if (probe_.light() && now >= probeReportAt_) reportProbe(now);
+    if (close) stepProbe(now);
+    if (showLightAt_ && now >= showLightAt_) showLight();
     if (debug_) draw(player, now);
 }
 
@@ -347,9 +401,12 @@ void Mod::draw(const Vec& player, int now) {
         int number = 0;
         for (const game::Prop& prop : g_props) overlay::drawProp(prop, ++number, player);
     }
-    if (probe_.light())
-        rows.push_back({format("probe light %d, %zu marks", probe_.light(), probe_.marks()), format("%zu fit", candidates_),
-                        overlay::kWhite});
+    if (probe_.on()) {
+        const Probe::Colors nodes = nodeColors();
+        for (int i = 0; i < Probe::kLights; ++i)
+            rows.push_back({format("light %d, node %s", i + 1, junction::nameOf(nodes[static_cast<size_t>(i)])),
+                            Probe::describe(probe_.votes(i)), overlay::kWhite});
+    }
     if (menu_.isOpen()) overlay::addMenu(rows, menu_, numLock_);
     overlay::drawPanel(rows);
 }

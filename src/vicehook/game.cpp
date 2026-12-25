@@ -14,6 +14,8 @@ constexpr uint64_t kNodeInfo = 0xC20997AF2658F6AD;       // (id, node, 0x40 byte
 constexpr uint64_t kPhasesAt = 0x1BB5DAAD21AA23D1;       // (coords) -> int
 constexpr uint64_t kClearOverride = 0xC49EC99CF953A24B;  // (id)
 constexpr uint64_t kHoldGreen = 0xC8F712EF944356CC;      // (id, coords, ms) -> bool
+constexpr uint64_t kHideModel = 0x04C3BBD9F967B74C;      // CREATE_MODEL_HIDE (coords, radius, model, bool, bool)
+constexpr uint64_t kShowModel = 0x8909DEC5C0C7567A;      // REMOVE_MODEL_HIDE (coords, radius, model, bool)
 constexpr uint64_t kEntityModel = 0x6DEF2C9A2589560C;    // GET_ENTITY_MODEL: the whole key, natives.h has half of it
 
 Vector3 toGame(const Vec& v) { return {v.x, v.y, v.z}; }
@@ -133,21 +135,29 @@ struct Pool {
 constexpr size_t kTypeAt = 0x30, kPlaceAt = 0x70, kIdAt = 0x9C, kOverrideAt = 0xB0;
 constexpr uint8_t kObjectType = 4;
 
-uint64_t objectAt(const Vec& place, size_t* size, const Log& log) {
+Vec placeOf(const uint8_t* object) {
+    struct { float x, y, z; int16_t cellX, cellY; } p;  // metres within a cell of 32 m
+    std::memcpy(&p, object + kPlaceAt, sizeof(p));
+    return {p.x + 32.0f * p.cellX, p.y + 32.0f * p.cellY, p.z};
+}
+
+struct Found { uint64_t address; float distance; };
+
+// The objects within a meter of PLACE, the nearest first. A light can have more than one.
+std::vector<Found> objectsAt(const Vec& place, size_t* size, const Log& log) {
+    std::vector<Found> found;
     uint64_t header = 0;
     Pool pool{};
     void* const global = gameFn("world.pool.objects");
     if (!global || !memRead(global, &header, 8) || !header || !memRead(reinterpret_cast<void*>(header), &pool, sizeof(pool)) ||
         pool.stride < 0x100 || pool.stride > 0x4000 || !pool.capacity || pool.capacity > 65536 || !pool.mask) {
         log("PROBE the list of objects can't be read");
-        return 0;
+        return found;
     }
     std::vector<uint32_t> flags(pool.capacity);
-    if (!memRead(reinterpret_cast<void*>(pool.slots), flags.data(), flags.size() * 4)) return 0;
+    if (!memRead(reinterpret_cast<void*>(pool.slots), flags.data(), flags.size() * 4)) return found;
     constexpr uint32_t kAtOnce = 64;
     std::vector<uint8_t> part(static_cast<size_t>(pool.stride) * kAtOnce);
-    uint64_t best = 0;
-    float bestDistance = 1.0f;
     for (uint32_t from = 0; from < pool.capacity; from += kAtOnce) {
         const uint32_t count = std::min(kAtOnce, pool.capacity - from);
         const uint64_t at = pool.storage + static_cast<uint64_t>(from) * pool.stride;
@@ -155,29 +165,24 @@ uint64_t objectAt(const Vec& place, size_t* size, const Log& log) {
         for (uint32_t i = 0; i < count; ++i) {
             const uint8_t* const object = part.data() + static_cast<size_t>(i) * pool.stride;
             if ((flags[from + i] & pool.mask) != pool.mask || object[kTypeAt] != kObjectType) continue;
-            struct { float x, y, z; int16_t cellX, cellY; } p;  // metres within a cell of 32 m
-            std::memcpy(&p, object + kPlaceAt, sizeof(p));
-            const Vec is = {p.x + 32.0f * p.cellX, p.y + 32.0f * p.cellY, p.z};
+            const Vec is = placeOf(object);
             const float d = distance(is, place);
             if (!(d < 1.0f)) continue;
-            const uint64_t address = at + static_cast<uint64_t>(i) * pool.stride;
             uint32_t flagsAt;
             std::memcpy(&flagsAt, object + kOverrideAt, 4);
             log(format("PROBE object at %.2f, %.2f, %.2f, %.2f m from the light, light override %u", is.x, is.y, is.z, d,
                        flagsAt >> 16 & 3));
-            if (d < bestDistance) {
-                best = address;
-                bestDistance = d;
-            }
+            found.push_back({at + static_cast<uint64_t>(i) * pool.stride, d});
         }
     }
-    *size = std::min<size_t>(pool.stride, 0x800);
-    return best;
+    std::sort(found.begin(), found.end(), [](const Found& a, const Found& b) { return a.distance < b.distance; });
+    *size = std::min<size_t>(pool.stride, 0x1000);
+    return found;
 }
 
-// The record that lists an object's parts, by the object's number: what the game's own function for it calls first
-// (ViceHook's pattern ecs_entity). It's only used when it points back at the object.
-uint64_t partsOf(uint64_t object) {
+// The entity that holds an object's components, by the object's number: what the game's own function for it gives (ViceHook's
+// pattern ecs_entity, which it uses for peds). This calls the lookup inside it and reads the entity from the lookup's record.
+uint64_t entityOf(uint64_t object, const Log& log) {
     static const auto lookup = [] {
         int count = 0;
         auto* const f = static_cast<uint8_t*>(patternFind(
@@ -187,10 +192,14 @@ uint64_t partsOf(uint64_t object) {
         return jump ? reinterpret_cast<uint64_t (*)(uint32_t)>(f + 9 + jump) : nullptr;
     }();
     uint32_t id = 0;
-    if (!lookup || !memRead(reinterpret_cast<void*>(object + kIdAt), &id, 4) || !id) return 0;
-    const uint64_t parts = lookup(id);
-    uint64_t back = 0;
-    return parts && memRead(reinterpret_cast<void*>(parts + 0x30), &back, 8) && back == object ? parts : 0;
+    if (!lookup) return log("PROBE the game's lookup of an entity wasn't found"), 0;
+    if (!memRead(reinterpret_cast<void*>(object + kIdAt), &id, 4) || !id) return log("PROBE the object has no entity number"), 0;
+    const uint64_t record = lookup(id);
+    uint64_t entity = 0;
+    if (!record || !memRead(reinterpret_cast<void*>(record + 0x30), &entity, 8) || !entity)
+        return log(format("PROBE the game has no entity for number %08X", id)), 0;
+    log(format("PROBE entity number %08X found", id));
+    return entity;
 }
 
 }  // namespace
@@ -202,12 +211,30 @@ Probe::Memory& memory() {
 
 std::vector<Probe::Root> probeRoots(const Prop& prop, const Log& log) {
     size_t size = 0;
-    const uint64_t object = objectAt(prop.pos, &size, log);
-    if (!object) return {};
-    std::vector<Probe::Root> roots = {{"E", object, size}};
-    if (const uint64_t parts = partsOf(object)) roots.push_back({"P", parts, 0x400});
-    else log("PROBE the object's parts weren't found");
+    std::vector<Probe::Root> roots;
+    for (const Found& f : objectsAt(prop.pos, &size, log)) {
+        const std::string number = roots.empty() ? "" : std::to_string(roots.size());
+        roots.push_back({"E" + number, f.address, size});
+        if (const uint64_t entity = entityOf(f.address, log)) roots.push_back({"P" + number, entity, 0x400});
+    }
     return roots;
+}
+
+bool isLoaded(const Prop& prop) {
+    size_t size = 0;
+    return !objectsAt(prop.pos, &size, [](const std::string&) {}).empty();
+}
+
+// Never run before 0.7.2. What the flags at the end do in this game isn't known.
+void hideProp(const Prop& prop, bool hide) {
+    if (hide) vh::invoke<void>(kHideModel, toGame(prop.pos), 1.5f, prop.key, FALSE, FALSE);
+    else vh::invoke<void>(kShowModel, toGame(prop.pos), 1.5f, prop.key, FALSE);
+}
+
+bool isStillAt(uint64_t object, const Vec& place) {
+    uint8_t head[kPlaceAt + 0x10];
+    return memRead(reinterpret_cast<void*>(object), head, sizeof(head)) && head[kTypeAt] == kObjectType &&
+           distance(placeOf(head), place) < 1.0f;
 }
 
 bool toScreen(const Vec& at, float* x, float* y) {

@@ -34,8 +34,12 @@ struct Prop {
 };
 void findProp(Prop& prop);
 
-// What a probe of the prop starts from: its object (E) and the object's list of parts (P). Empty when it isn't found.
+// What a probe of the prop starts from: its object (E) and the entity with the object's components (P), then those of any
+// other object at the same spot. Empty when the prop isn't loaded.
 std::vector<Probe::Root> probeRoots(const Prop& prop, const Log& log);
+bool isLoaded(const Prop& prop);
+void hideProp(const Prop& prop, bool hide);  // makes the game take the prop out of the world, or put it back
+bool isStillAt(uint64_t object, const Vec& place);  // FALSE when the game has taken it away
 Probe::Memory& memory();
 
 // The place on the screen, 0 to 1. FALSE when it's off the screen.

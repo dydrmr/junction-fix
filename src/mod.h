@@ -1,5 +1,6 @@
 // The mod itself: finds and reads the junction each frame, runs the fix, and in debug mode draws and has its menu.
 #pragma once
+#include <array>
 #include <map>
 #include <string>
 #include <vector>
@@ -36,9 +37,14 @@ private:
     const junction::Junction* ours() const;  // the one the fix is for
     Log detail();
     void draw(const Vec& player, int now);
-    void probe(int light);
+    void probe(bool on);
+    void startProbe();
+    void logProbe(const char* when);
+    void reloadLight();
+    void showLight();
+    void stepProbe(int now);
     void lampsLook(int color);
-    void reportProbe(int now);
+    Probe::Colors nodeColors() const;
 
     HMODULE module_ = nullptr;
     bool debug_ = false, showView_ = true, near_ = false, numLock_ = true, claimed_ = false;
@@ -48,8 +54,10 @@ private:
     Menu menu_;
     Fix fix_{*this};
     Probe probe_{game::memory()};
-    size_t candidates_ = 0;
-    int probeReportAt_ = 0;
+    std::array<uint64_t, Probe::kLights> probed_{};  // the lights' objects, 0 when not loaded
+    bool probing_ = false;  // asked for; it pauses away from the junction
+    int probeReportAt_ = 0, probeCheckAt_ = 0;
+    int showLightAt_ = 0;   // the northbound light is hidden until then, 0 when it isn't
 
     struct Watched {
         junction::Junction j;
