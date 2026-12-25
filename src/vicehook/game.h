@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "core/junction.h"
+#include "core/probe.h"
 #include "main.h"
 
 namespace game {
@@ -32,6 +33,10 @@ struct Prop {
     float heading = -1;  // degrees, below 0 until the prop has a handle
 };
 void findProp(Prop& prop);
+
+// What a probe of the prop starts from: its object (E) and the object's list of parts (P). Empty when it isn't found.
+std::vector<Probe::Root> probeRoots(const Prop& prop, const Log& log);
+Probe::Memory& memory();
 
 // The place on the screen, 0 to 1. FALSE when it's off the screen.
 bool toScreen(const Vec& at, float* x, float* y);

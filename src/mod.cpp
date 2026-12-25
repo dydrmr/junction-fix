@@ -4,7 +4,7 @@
 
 namespace {
 
-constexpr char kVersion[] = "0.6.0";
+constexpr char kVersion[] = "0.7.0";
 constexpr Vec kCenter = {1748.6f, 1124.0f, 3.6f};  // Thompson Ave and D St
 constexpr float kRange = 150;                      // the fix works this far from it
 constexpr float kOurs = 40;                        // a node this near to it belongs to the junction to fix
@@ -12,6 +12,8 @@ constexpr float kArea = 45, kStep = 3;             // metres round the middle th
 constexpr int kPlacesAFrame = 20;
 constexpr float kForget = 150;                     // metres from the player at which a junction is dropped
 constexpr int kReportEvery = 10000, kPropsEvery = 2000, kConfigEvery = 1000;
+constexpr int kProbeReportEvery = 60000;
+constexpr size_t kProbeLines = 80;              // of each list in the log
 constexpr int kMenuKey = VK_PRIOR;                 // Page Up
 
 struct MenuKey { DWORD vk; Menu::Key key; };
@@ -72,6 +74,7 @@ void Mod::setDebug(bool on) {
         return;
     }
     closeMenu();
+    probe_.stop();
     if (fix_.forcing()) fix_.stopForcing(ours());
     if (!fix_.on()) fix_.turn(true, ours());  // without the menu nothing could turn it on again
 }
@@ -84,6 +87,11 @@ void Mod::buildMenu() {
     menu_.add(Menu::command("Test: force a stuck light", [this] { fix_.force(ours(), false, now_); }));
     menu_.add(Menu::command("Test: force it every second", [this] { fix_.force(ours(), true, now_); }));
     menu_.add(Menu::command("Stop test, clear forced lights", [this] { fix_.stopForcing(ours()); }));
+    menu_.add({"Lamp probe", [this](int light) { probe(light); }, {"off", "light 1", "light 2", "light 3", "light 4"},
+               [this] { return probe_.light(); }});
+    menu_.add(Menu::command("Its lamps look green now", [this] { lampsLook(junction::Green); }));
+    menu_.add(Menu::command("Its lamps look amber now", [this] { lampsLook(junction::Amber); }));
+    menu_.add(Menu::command("Its lamps look red now", [this] { lampsLook(junction::Red); }));
 }
 
 void Mod::onKey(DWORD key) {
@@ -119,6 +127,40 @@ void Mod::handleKeys() {
     }
     if (!menu_.isOpen()) return;
     for (const MenuKey& k : kMenuKeys) blockGameKey(static_cast<int>(k.vk));  // the rest still reaches the game
+}
+
+// ---- the lamp probe ---------------------------------------------------------------------------------------------
+
+void Mod::probe(int light) {
+    if (probe_.light()) reportProbe(now_);
+    probe_.stop();
+    if (!light) return;
+    if (!near_) return say("Go to Thompson Ave and D St first");
+    const game::Prop& prop = g_props[light - 1];
+    const std::vector<Probe::Root> roots = game::probeRoots(prop, [this](const std::string& text) { log(text); });
+    if (roots.empty()) return say(format("Light %d wasn't found in memory", light));
+    probe_.start(light, roots);
+    probeReportAt_ = now_ + kProbeReportEvery;
+    log(format("PROBE light %d %s, %zu blocks", light, prop.model, probe_.blocks()));
+}
+
+void Mod::lampsLook(int color) {
+    if (!probe_.light()) return say("Pick a light at Lamp probe first");
+    probe_.mark(color, now_);
+    const std::vector<std::string> found = probe_.candidates();
+    candidates_ = found.size();
+    const junction::Junction* j = ours();
+    say(format("PROBE light %d looks %s, %zu marks, %zu places fit", probe_.light(), junction::nameOf(color), probe_.marks(),
+               found.size()));
+    if (j) log("PROBE nodes: " + j->line());
+    for (size_t i = 0; i < found.size() && i < kProbeLines; ++i) log("PROBE fits " + found[i]);
+}
+
+void Mod::reportProbe(int now) {
+    probeReportAt_ = now + kProbeReportEvery;
+    const std::vector<std::string> slow = probe_.slowChanges(now);
+    log(format("PROBE light %d, %zu places change slowly. Seconds ago and the new value of each:", probe_.light(), slow.size()));
+    for (size_t i = 0; i < slow.size() && i < kProbeLines; ++i) log("PROBE slow " + slow[i]);
 }
 
 // ---- the junctions ----------------------------------------------------------------------------------------------
@@ -215,6 +257,7 @@ void Mod::watch(junction::Junction& j, int now) {
 
 void Mod::reset() {
     fix_.letGo(ours());
+    probe_.stop();
     junctions_.clear();
     cell_ = 0;
     searchAt_ = snapshotAt_ = propsAt_ = 0;
@@ -245,7 +288,10 @@ void Mod::frame() {
     if (!game::playerPosition(&player)) return;
     const bool close = distance(player, kCenter) <= kRange;
     if (close != near_) {
-        if (!close) fix_.letGo(ours());
+        if (!close) {
+            fix_.letGo(ours());
+            probe_.stop();
+        }
         near_ = close;
         cell_ = 0;
         searchAt_ = 0;
@@ -259,6 +305,8 @@ void Mod::frame() {
         anyStuck_ = false;
     }
     if (close) fix_.run(ours(), now);
+    probe_.step(now);
+    if (probe_.light() && now >= probeReportAt_) reportProbe(now);
     if (debug_) draw(player, now);
 }
 
@@ -286,6 +334,9 @@ void Mod::draw(const Vec& player, int now) {
         int number = 0;
         for (const game::Prop& prop : g_props) overlay::drawProp(prop, ++number, player);
     }
+    if (probe_.light())
+        rows.push_back({format("probe light %d, %zu marks", probe_.light(), probe_.marks()), format("%zu fit", candidates_),
+                        overlay::kWhite});
     if (menu_.isOpen()) overlay::addMenu(rows, menu_, numLock_);
     overlay::drawPanel(rows);
 }

@@ -1,4 +1,4 @@
-# junction-fix 0.6.0
+# junction-fix 0.7.0
 
 A small ViceHook plugin for GTA VI (build 1.0.2.1), offline story mode only. The traffic lights at Thompson Ave and D St
 can stick on red, with the cars stuck in front of them. This mod notices that and tries to get the lights going again.
@@ -43,6 +43,13 @@ to test the fix.
 | Num 4, Num 6 | off, on |
 | Num 5 | select |
 | Num 0 | back |
+
+The lamps don't always show what the junction's nodes say, and no native gives a lamp's color. The lamp probe looks for
+the place in the game's memory that does. It only reads, and only while it's on:
+
+1. Pick a light at "Lamp probe" with Num 4 and Num 6. The numbers are drawn at the poles.
+2. Each time its lamps change, pick the color you see with "Its lamps look ... now".
+3. `junction-fix.log` gets the places that fit. A few marks of each color leave only a few.
 
 Keep NumLock on: without it Num 0 is Insert, ViceHook's key to reload all plugins. While the menu is open these keys
 don't reach the game or ViceMenu.

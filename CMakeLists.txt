@@ -13,7 +13,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")  # no VC
 set(VICEHOOK_SDK "${CMAKE_SOURCE_DIR}/SDK" CACHE PATH "ViceHook SDK folder (inc/ and lib/)")
 
 add_library(junction-fix SHARED
-  src/plugin.cpp src/mod.cpp src/overlay.cpp src/core/junction.cpp src/core/fix.cpp src/core/menu.cpp src/vicehook/game.cpp)
+  src/plugin.cpp src/mod.cpp src/overlay.cpp src/core/junction.cpp src/core/fix.cpp src/core/menu.cpp src/core/probe.cpp src/vicehook/game.cpp)
 set_target_properties(junction-fix PROPERTIES SUFFIX ".asi")
 target_include_directories(junction-fix PRIVATE "${VICEHOOK_SDK}/inc" src)
 target_link_libraries(junction-fix PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib")

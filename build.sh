@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p build
-CORE="src/core/junction.cpp src/core/fix.cpp src/core/menu.cpp src/vicehook/game.cpp src/overlay.cpp src/mod.cpp"
+CORE="src/core/junction.cpp src/core/fix.cpp src/core/menu.cpp src/core/probe.cpp src/vicehook/game.cpp src/overlay.cpp src/mod.cpp"
 g++ -std=c++17 -Wall -Wextra -Werror -g -fsanitize=address,undefined -isystem tests/host -isystem SDK/inc -Isrc \
     tests/mod_test.cpp $CORE -o build/mod_test
 build/mod_test

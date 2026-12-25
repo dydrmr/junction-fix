@@ -110,6 +110,106 @@ void findProp(Prop& prop) {
     }
 }
 
+namespace {
+
+struct GameMemory : Probe::Memory {
+    bool read(uint64_t address, void* out, size_t size) override {
+        return memRead(reinterpret_cast<const void*>(address), out, size) != FALSE;  // doesn't crash on a bad address
+    }
+    bool isCode(uint64_t address) override {
+        static size_t size = 0;
+        static const uint64_t start = reinterpret_cast<uint64_t>(getGameImage(&size));
+        return address >= start && address < start + size;
+    }
+};
+
+// The game's list of all objects, laid out as ViceHook's worldGetAll reads it
+struct Pool {
+    uint64_t storage;
+    uint32_t stride, capacity, used, reserved;
+    uint64_t pages, freeHead, slots;
+    uint32_t mask, pad;
+};
+constexpr size_t kTypeAt = 0x30, kPlaceAt = 0x70, kIdAt = 0x9C, kOverrideAt = 0xB0;
+constexpr uint8_t kObjectType = 4;
+
+uint64_t objectAt(const Vec& place, size_t* size, const Log& log) {
+    uint64_t header = 0;
+    Pool pool{};
+    void* const global = gameFn("world.pool.objects");
+    if (!global || !memRead(global, &header, 8) || !header || !memRead(reinterpret_cast<void*>(header), &pool, sizeof(pool)) ||
+        pool.stride < 0x100 || pool.stride > 0x4000 || !pool.capacity || pool.capacity > 65536 || !pool.mask) {
+        log("PROBE the list of objects can't be read");
+        return 0;
+    }
+    std::vector<uint32_t> flags(pool.capacity);
+    if (!memRead(reinterpret_cast<void*>(pool.slots), flags.data(), flags.size() * 4)) return 0;
+    constexpr uint32_t kAtOnce = 64;
+    std::vector<uint8_t> part(static_cast<size_t>(pool.stride) * kAtOnce);
+    uint64_t best = 0;
+    float bestDistance = 1.0f;
+    for (uint32_t from = 0; from < pool.capacity; from += kAtOnce) {
+        const uint32_t count = std::min(kAtOnce, pool.capacity - from);
+        const uint64_t at = pool.storage + static_cast<uint64_t>(from) * pool.stride;
+        if (!memRead(reinterpret_cast<void*>(at), part.data(), static_cast<size_t>(count) * pool.stride)) continue;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint8_t* const object = part.data() + static_cast<size_t>(i) * pool.stride;
+            if ((flags[from + i] & pool.mask) != pool.mask || object[kTypeAt] != kObjectType) continue;
+            struct { float x, y, z; int16_t cellX, cellY; } p;  // metres within a cell of 32 m
+            std::memcpy(&p, object + kPlaceAt, sizeof(p));
+            const Vec is = {p.x + 32.0f * p.cellX, p.y + 32.0f * p.cellY, p.z};
+            const float d = distance(is, place);
+            if (!(d < 1.0f)) continue;
+            const uint64_t address = at + static_cast<uint64_t>(i) * pool.stride;
+            uint32_t flagsAt;
+            std::memcpy(&flagsAt, object + kOverrideAt, 4);
+            log(format("PROBE object at %.2f, %.2f, %.2f, %.2f m from the light, light override %u", is.x, is.y, is.z, d,
+                       flagsAt >> 16 & 3));
+            if (d < bestDistance) {
+                best = address;
+                bestDistance = d;
+            }
+        }
+    }
+    *size = std::min<size_t>(pool.stride, 0x800);
+    return best;
+}
+
+// The record that lists an object's parts, by the object's number: what the game's own function for it calls first
+// (ViceHook's pattern ecs_entity). It's only used when it points back at the object.
+uint64_t partsOf(uint64_t object) {
+    static const auto lookup = [] {
+        int count = 0;
+        auto* const f = static_cast<uint8_t*>(patternFind(
+            "48 83 EC 28 E8 ? ? ? ? 48 85 C0 74 09 48 8B 40 30 48 83 C4 28 C3 31 C0 EB F7 CC CC CC CC CC B8 11 05 00 00", &count));
+        int32_t jump = 0;
+        if (f && count == 1) std::memcpy(&jump, f + 5, 4);
+        return jump ? reinterpret_cast<uint64_t (*)(uint32_t)>(f + 9 + jump) : nullptr;
+    }();
+    uint32_t id = 0;
+    if (!lookup || !memRead(reinterpret_cast<void*>(object + kIdAt), &id, 4) || !id) return 0;
+    const uint64_t parts = lookup(id);
+    uint64_t back = 0;
+    return parts && memRead(reinterpret_cast<void*>(parts + 0x30), &back, 8) && back == object ? parts : 0;
+}
+
+}  // namespace
+
+Probe::Memory& memory() {
+    static GameMemory m;
+    return m;
+}
+
+std::vector<Probe::Root> probeRoots(const Prop& prop, const Log& log) {
+    size_t size = 0;
+    const uint64_t object = objectAt(prop.pos, &size, log);
+    if (!object) return {};
+    std::vector<Probe::Root> roots = {{"E", object, size}};
+    if (const uint64_t parts = partsOf(object)) roots.push_back({"P", parts, 0x400});
+    else log("PROBE the object's parts weren't found");
+    return roots;
+}
+
 bool toScreen(const Vec& at, float* x, float* y) {
     const Vector3 place = toGame(at);
     return worldToScreen(&place, x, y) != FALSE;

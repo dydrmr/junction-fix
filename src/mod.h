@@ -7,6 +7,7 @@
 #include "core/fix.h"
 #include "core/junction.h"
 #include "core/menu.h"
+#include "core/probe.h"
 #include "vicehook/game.h"
 
 class Mod : private Lights {
@@ -35,6 +36,9 @@ private:
     const junction::Junction* ours() const;  // the one the fix is for
     Log detail();
     void draw(const Vec& player, int now);
+    void probe(int light);
+    void lampsLook(int color);
+    void reportProbe(int now);
 
     HMODULE module_ = nullptr;
     bool debug_ = false, showView_ = true, near_ = false, numLock_ = true, claimed_ = false;
@@ -43,6 +47,9 @@ private:
     int inputOwner_ = 0;
     Menu menu_;
     Fix fix_{*this};
+    Probe probe_{game::memory()};
+    size_t candidates_ = 0;
+    int probeReportAt_ = 0;
 
     struct Watched {
         junction::Junction j;
