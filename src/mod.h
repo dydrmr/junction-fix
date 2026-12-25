@@ -39,6 +39,7 @@ private:
     void draw(const Vec& player, int now);
     void probe(bool on);
     void startProbe();
+    void logCalls(int now);
     void logProbe(const char* when);
     void reloadLight();
     void showLight();
@@ -57,6 +58,9 @@ private:
     std::array<uint64_t, Probe::kLights> probed_{};  // the lights' objects, 0 when not loaded
     bool probing_ = false;  // asked for; it pauses away from the junction
     int probeReportAt_ = 0, probeCheckAt_ = 0;
+    struct Calls { int count = 0, loggedAt = 0; };
+    std::map<game::ScriptCall, Calls> calls_;  // by the game's scripts
+    bool watching_ = false;
     int showLightAt_ = 0;   // the northbound light is hidden until then, 0 when it isn't
 
     struct Watched {

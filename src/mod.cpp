@@ -6,7 +6,7 @@
 
 namespace {
 
-constexpr char kVersion[] = "0.7.2";
+constexpr char kVersion[] = "0.7.3";
 constexpr Vec kCenter = {1748.6f, 1124.0f, 3.6f};  // Thompson Ave and D St
 constexpr float kRange = 150;                      // the fix works this far from it
 constexpr float kOurs = 40;                        // a node this near to it belongs to the junction to fix
@@ -17,6 +17,7 @@ constexpr int kReportEvery = 10000, kPropsEvery = 2000, kConfigEvery = 1000;
 constexpr int kProbeReportEvery = 60000;
 constexpr int kProbeCheckEvery = 2000;
 constexpr int kHideFor = 1000;
+constexpr int kSameCallEvery = 5000;               // the same script call again and again is logged this often
 constexpr int kMenuKey = VK_PRIOR;                 // Page Up
 
 struct MenuKey { DWORD vk; Menu::Key key; };
@@ -188,6 +189,24 @@ void Mod::stepProbe(int now) {
     for (int i = 0; i < Probe::kLights; ++i) log(format("PROBE light %d: ", i + 1) + probe_.progress(i));
 }
 
+// Which of the game's scripts' calls force or free lights, anywhere on the map
+void Mod::logCalls(int now) {
+    if (!watching_) {
+        watching_ = true;
+        const std::string failed = game::watchScripts();
+        log("SCRIPT watching the game's calls for lights" + (failed.empty() ? "" : ", but not" + failed));
+    }
+    for (const game::ScriptCall& c : game::takeCalls()) {
+        if (calls_.size() > 500) calls_.clear();
+        Calls& same = calls_[c];
+        ++same.count;
+        if (same.count > 1 && now - same.loggedAt < kSameCallEvery) continue;
+        same.loggedAt = now;
+        const junction::Junction* j = ours();
+        log("SCRIPT " + game::describe(c) + (j && j->id == c.junction() ? " (this junction)" : "") + format(", time %d", same.count));
+    }
+}
+
 void Mod::logProbe(const char* when) {
     const Probe::Colors nodes = nodeColors();
     for (int i = 0; i < Probe::kLights; ++i)
@@ -322,6 +341,7 @@ void Mod::reset() {
     fix_.letGo(ours());
     probe_.stop();
     showLight();
+    calls_.clear();
     junctions_.clear();
     cell_ = 0;
     searchAt_ = snapshotAt_ = propsAt_ = 0;
@@ -346,8 +366,13 @@ void Mod::frame() {
         configAt_ = now + kConfigEvery;
         readConfig();
     }
-    if (debug_) handleKeys();
-    else keys_.clear();
+    if (debug_) {
+        handleKeys();
+        logCalls(now);
+    } else {
+        keys_.clear();
+        game::takeCalls();
+    }
 
     Vec player;
     if (!game::playerPosition(&player)) return;

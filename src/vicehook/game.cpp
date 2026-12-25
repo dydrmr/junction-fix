@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 
 #include "natives.h"
 
@@ -17,6 +18,12 @@ constexpr uint64_t kHoldGreen = 0xC8F712EF944356CC;      // (id, coords, ms) -> 
 constexpr uint64_t kHideModel = 0x04C3BBD9F967B74C;      // CREATE_MODEL_HIDE (coords, radius, model, bool, bool)
 constexpr uint64_t kShowModel = 0x8909DEC5C0C7567A;      // REMOVE_MODEL_HIDE (coords, radius, model, bool)
 constexpr uint64_t kEntityModel = 0x6DEF2C9A2589560C;    // GET_ENTITY_MODEL: the whole key, natives.h has half of it
+
+// Everything a script can do to a junction's lights
+constexpr std::pair<uint64_t, const char*> kLightCalls[] = {
+    {kClearOverride, "clear"}, {kHoldGreen, "hold green"}, {0x257073C642C90323, "hold red"},
+    {0x921B8B8F86AFFA74, "all red"}, {0x376812AF05A97A81, "stop all"},
+};
 
 Vector3 toGame(const Vec& v) { return {v.x, v.y, v.z}; }
 Vec fromGame(const Vector3& v) { return {v.x, v.y, v.z}; }
@@ -180,26 +187,51 @@ std::vector<Found> objectsAt(const Vec& place, size_t* size, const Log& log) {
     return found;
 }
 
-// The entity that holds an object's components, by the object's number: what the game's own function for it gives (ViceHook's
-// pattern ecs_entity, which it uses for peds). This calls the lookup inside it and reads the entity from the lookup's record.
-uint64_t entityOf(uint64_t object, const Log& log) {
-    static const auto lookup = [] {
-        int count = 0;
-        auto* const f = static_cast<uint8_t*>(patternFind(
-            "48 83 EC 28 E8 ? ? ? ? 48 85 C0 74 09 48 8B 40 30 48 83 C4 28 C3 31 C0 EB F7 CC CC CC CC CC B8 11 05 00 00", &count));
-        int32_t jump = 0;
-        if (f && count == 1) std::memcpy(&jump, f + 5, 4);
-        return jump ? reinterpret_cast<uint64_t (*)(uint32_t)>(f + 9 + jump) : nullptr;
-    }();
-    uint32_t id = 0;
-    if (!lookup) return log("PROBE the game's lookup of an entity wasn't found"), 0;
-    if (!memRead(reinterpret_cast<void*>(object + kIdAt), &id, 4) || !id) return log("PROBE the object has no entity number"), 0;
-    const uint64_t record = lookup(id);
-    uint64_t entity = 0;
-    if (!record || !memRead(reinterpret_cast<void*>(record + 0x30), &entity, 8) || !entity)
-        return log(format("PROBE the game has no entity for number %08X", id)), 0;
-    log(format("PROBE entity number %08X found", id));
-    return entity;
+// An object's components, by the object's number. The game has a small function per component type, all alike: from the number
+// to a row in a table, from there to the component's place in its pool (ViceHook's patterns mover and veh_trans are such
+// functions for peds and vehicles). Here one for objects gives the table and the pools, and the rest is read, not called.
+struct Tables { uint64_t width = 0, rows = 0, pools = 0; };  // the addresses of the game's three globals
+
+const Tables& tables(const Log& log) {
+    static Tables t;
+    static bool looked = false;
+    if (looked) return t;
+    looked = true;
+    int count = 0;
+    auto* const f = static_cast<uint8_t*>(patternFind(
+        "89 C8 25 00 00 3E 00 3D 00 00 08 00 75 ? 81 E1 FF FF 01 00 0F AF 0D ? ? ? ? 48 8B 05 ? ? ? ? 83 C1 ? 0F B7 04 48 "
+        "48 3D FF FF 00 00 74 ? 48 8B 0D ? ? ? ?", &count));
+    log(format("PROBE %d functions for an object's components found", count));
+    if (!f) return t;
+    const auto global = [f](int at) {
+        int32_t offset;
+        std::memcpy(&offset, f + at, 4);
+        return reinterpret_cast<uint64_t>(f) + static_cast<uint64_t>(at + 4) + static_cast<uint64_t>(static_cast<int64_t>(offset));
+    };
+    t = {global(23), global(30), global(52)};
+    return t;
+}
+
+template <class T> bool readAt(uint64_t address, T* out) { return memRead(reinterpret_cast<void*>(address), out, sizeof(T)) != FALSE; }
+
+void addComponents(uint64_t object, const std::string& number, std::vector<Probe::Root>& roots, const Log& log) {
+    const Tables& t = tables(log);
+    uint32_t id = 0, width = 0;
+    uint64_t rows = 0, pools = 0;
+    if (!t.width || !readAt(object + kIdAt, &id) || !readAt(t.width, &width) || !readAt(t.rows, &rows) || !readAt(t.pools, &pools)) return;
+    if ((id & 0x3E0000) != 0x080000 || !width || width > 1024 || !rows || !pools)
+        return log(format("PROBE no components: number %08X, %u types", id, width));
+    std::string text;
+    for (uint32_t type = 0; type < width; ++type) {
+        uint16_t slot = 0xFFFF;
+        struct { uint64_t start, stride; } pool{};
+        if (!readAt(rows + 2 * (static_cast<uint64_t>(id & 0x1FFFF) * width + type), &slot) || slot == 0xFFFF) continue;
+        if (!readAt(pools + 16ull * type, &pool) || !pool.start || pool.stride < 8 || pool.stride > 0x10000) continue;
+        roots.push_back({format("C%X%s%s", type, number.empty() ? "" : ".", number.c_str()), pool.start + slot * pool.stride,
+                         static_cast<size_t>(std::min<uint64_t>(pool.stride, 0x1000)) & ~size_t{7}});
+        text += format(" %X (0x%llX bytes)", type, static_cast<unsigned long long>(pool.stride));
+    }
+    log(format("PROBE number %08X, components of %u types:", id, width) + text);
 }
 
 }  // namespace
@@ -212,10 +244,12 @@ Probe::Memory& memory() {
 std::vector<Probe::Root> probeRoots(const Prop& prop, const Log& log) {
     size_t size = 0;
     std::vector<Probe::Root> roots;
+    int objects = 0;
     for (const Found& f : objectsAt(prop.pos, &size, log)) {
-        const std::string number = roots.empty() ? "" : std::to_string(roots.size());
+        const std::string number = objects ? std::to_string(objects) : "";
+        ++objects;
         roots.push_back({"E" + number, f.address, size});
-        if (const uint64_t entity = entityOf(f.address, log)) roots.push_back({"P" + number, entity, 0x400});
+        addComponents(f.address, number, roots, log);
     }
     return roots;
 }
@@ -254,6 +288,51 @@ void screenSize(float* width, float* height) {
     }
     *width = lastWidth;
     *height = lastHeight;
+}
+
+// ---- what the game's scripts do to junctions --------------------------------------------------------------------
+
+namespace {
+std::mutex g_callsLock;  // only held for a copy: the game runs scripts on several threads
+std::vector<ScriptCall> g_calls;
+constexpr size_t kCallsKept = 512;
+
+void onCall(uint64_t native, const uint64_t* args, int argc, const uint64_t*) {
+    ScriptCall c;
+    c.native = native;
+    c.count = std::clamp(argc, 0, static_cast<int>(c.args.size()));
+    std::copy_n(args, c.count, c.args.begin());
+    const std::lock_guard<std::mutex> lock(g_callsLock);
+    if (g_calls.size() < kCallsKept) g_calls.push_back(c);
+}
+}  // namespace
+
+std::string watchScripts() {
+    std::string failed;
+    for (const auto& [native, name] : kLightCalls)
+        if (!nativeWatch(native, onCall)) failed += std::string(" ") + name;
+    return failed;
+}
+
+std::vector<ScriptCall> takeCalls() {
+    std::vector<ScriptCall> calls;
+    const std::lock_guard<std::mutex> lock(g_callsLock);
+    calls.swap(g_calls);
+    return calls;
+}
+
+std::string describe(const ScriptCall& c) {
+    std::string text = "?";
+    for (const auto& [native, name] : kLightCalls)
+        if (native == c.native) text = name;
+    text += format(" junction %d", c.junction());
+    if (c.count == 4) {  // coords take two cells
+        float at[3];
+        std::memcpy(at, &c.args[1], 12);
+        text += format(" at %.1f, %.1f, %.1f", at[0], at[1], at[2]);
+    }
+    if (c.count == 2 || c.count == 4) text += format(" for %d ms", static_cast<int>(c.args[static_cast<size_t>(c.count - 1)]));
+    return text;
 }
 
 }  // namespace game

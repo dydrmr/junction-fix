@@ -54,6 +54,8 @@ the place in the game's memory that does. It only reads, and only while it's on:
 4. "Test: reload the northbound light" takes that light out of the world for a second and puts it back.
 5. `junction-fix.log` has the places that follow the nodes, and each time one of them disagrees with its node.
 
+In debug mode the log also has a `SCRIPT` line when one of the game's own scripts forces or frees the lights of a junction.
+
 Keep NumLock on: without it Num 0 is Insert, ViceHook's key to reload all plugins. While the menu is open these keys
 don't reach the game or ViceMenu.
 
