@@ -14,11 +14,9 @@ constexpr uint64_t kNodeInfo = 0xC20997AF2658F6AD;       // (id, node, 0x40 byte
 constexpr uint64_t kPhasesAt = 0x1BB5DAAD21AA23D1;       // (coords) -> int
 constexpr uint64_t kClearOverride = 0xC49EC99CF953A24B;  // (id)
 constexpr uint64_t kHoldGreen = 0xC8F712EF944356CC;      // (id, coords, ms) -> bool
-constexpr uint64_t kEntityModel = 0x6DEF2C9A2589560C;    // GET_ENTITY_MODEL: the whole key, natives.h has half of it
 
 Vector3 toGame(const Vec& v) { return {v.x, v.y, v.z}; }
 Vec fromGame(const Vector3& v) { return {v.x, v.y, v.z}; }
-constexpr float kDegrees = 57.29578f;
 }  // namespace
 
 namespace game {
@@ -67,6 +65,7 @@ bool holdGreen(int junction, const Vec& at, int ms) { return vh::invoke<bool>(kH
 
 void wakeCarAt(const Vec& at) { VEHICLE::GET_CLOSEST_VEHICLE(toGame(at), 3.0f, 0, 70); }
 
+#ifndef JUNCTION_PENGVIN
 std::string standingCars(const junction::Junction& j, float radius) {
     Entity cars[64];
     const Vector3 middle = toGame(j.at);
@@ -91,6 +90,8 @@ std::string standingCars(const junction::Junction& j, float radius) {
 
 // A world object has no script handle until something asks for it, so a ray goes from the camera to the pole.
 void findProp(Prop& prop) {
+    constexpr float kDegrees = 57.29578f;
+    constexpr uint64_t kEntityModel = 0x6DEF2C9A2589560C;    // GET_ENTITY_MODEL: the whole key, natives.h has half of it
     if (prop.entity.valid() && ENTITY::DOES_ENTITY_EXIST(prop.entity)) return;
     prop.entity = {};
     const Vector3 from = CAM::GET_GAMEPLAY_CAM_COORD();
@@ -128,5 +129,7 @@ void screenSize(float* width, float* height) {
     *width = lastWidth;
     *height = lastHeight;
 }
+
+#endif
 
 }  // namespace game

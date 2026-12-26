@@ -47,12 +47,30 @@ to test the fix.
 Keep NumLock on: without it Num 0 is Insert, ViceHook's key to reload all plugins. While the menu is open these keys
 don't reach the game or ViceMenu.
 
+## Native Linux build for PengVIn
+
+Use CMake 3.21+, a C++17 compiler and the PengVIn source tree (tested with
+0.3.3, mod ABI 1.9). Run these commands from the repository root.
+
+```sh
+cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release \
+  -DPENGVIN_SDK=/path/to/PengVIn/crates/pengvin-mod
+cmake --build build/linux
+ctest --test-dir build/linux --output-on-failure
+```
+
+Copy `build/linux/junction-fix` into PengVIn's mods directory and enable
+it in the launcher. Avoid running another copy of the fix at the same time.
+The plugin checks for game build 1.0.2.1 and the junction natives before
+running the automatic fix. Messages appear in PengVIn's log. The ViceHook
+debug overlay, input menu and nearby vehicle reports are Windows-only.
+
 ## Source
 - `src/core`: when a junction is stuck, the fix and the menu; no game code
 - `src/vicehook`: calls into the game
 - `src/overlay.*`: draws the debug view and the menu
 - `src/mod.*`, `src/plugin.cpp`: what happens each frame. To add a menu command, add a line to `Mod::buildMenu`
-- `build.sh` runs the tests and builds with zig; `CMakeLists.txt` is for Visual Studio (not tried)
+- `build.sh` runs the tests and builds with zig; `CMakeLists.txt` also supports Visual Studio (not tried)
 
 ## Credits and license
 What the junction natives do was worked out by the [rage.tools](https://github.com/ragetools/vi-natives) project. The

@@ -1,0 +1,6 @@
+name = "Junction Fix"
+author = "dydrmr"
+version = "0.6.0"
+library = "junction-fix.so"
+abi = "1.9"
+enabled = false
