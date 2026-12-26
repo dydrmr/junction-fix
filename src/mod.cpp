@@ -1,17 +1,21 @@
 #include "mod.h"
 
+#ifndef JUNCTION_PENGVIN
 #include "overlay.h"
+#endif
 
 namespace {
 
-constexpr char kVersion[] = "0.6.0";
 constexpr Vec kCenter = {1748.6f, 1124.0f, 3.6f};  // Thompson Ave and D St
 constexpr float kRange = 150;                      // the fix works this far from it
 constexpr float kOurs = 40;                        // a node this near to it belongs to the junction to fix
 constexpr float kArea = 45, kStep = 3;             // metres round the middle that are searched, and between two places
 constexpr int kPlacesAFrame = 20;
 constexpr float kForget = 150;                     // metres from the player at which a junction is dropped
-constexpr int kReportEvery = 10000, kPropsEvery = 2000, kConfigEvery = 1000;
+constexpr int kReportEvery = 10000;
+#ifndef JUNCTION_PENGVIN
+constexpr char kVersion[] = "0.6.0";
+constexpr int kPropsEvery = 2000, kConfigEvery = 1000;
 constexpr int kMenuKey = VK_PRIOR;                 // Page Up
 
 struct MenuKey { DWORD vk; Menu::Key key; };
@@ -26,6 +30,7 @@ game::Prop g_props[] = {  // the four traffic lights at the junction
     {"trafficlight_01a", 0x660483B33293A5B9, {1734.8f, 1102.4f, 2.5f}, {}},
     {"trafficlight_01b", 0xC2617412A35CEF79, {1767.5f, 1117.1f, 2.4f}, {}},
 };
+#endif
 
 std::vector<Vec> makeGrid() {
     std::vector<Vec> grid;
@@ -42,9 +47,12 @@ bool Mod::holdGreen(int junction, const Vec& at, int ms) { return game::holdGree
 void Mod::log(const std::string& text) { modLog(text.c_str()); }
 void Mod::say(const std::string& text) {
     log(text);
+#ifndef JUNCTION_PENGVIN
     if (debug_) showNotification(("junction-fix: " + text).c_str());
+#endif
 }
 
+#ifndef JUNCTION_PENGVIN
 // ---- settings, keys and menu ------------------------------------------------------------------------------------
 
 void Mod::start(HMODULE module) {
@@ -120,6 +128,7 @@ void Mod::handleKeys() {
     if (!menu_.isOpen()) return;
     for (const MenuKey& k : kMenuKeys) blockGameKey(static_cast<int>(k.vk));  // the rest still reaches the game
 }
+#endif
 
 // ---- the junctions ----------------------------------------------------------------------------------------------
 
@@ -205,10 +214,14 @@ void Mod::watch(junction::Junction& j, int now) {
         log(format("RELEASED junction %d after about %.0f s", j.id, (now - j.stuckSince) / 1000.0));
         j.stuckSince = -1;
         w.historyAt = now + 1000;  // a second more, so the line has both sides of it
+#ifndef JUNCTION_PENGVIN
         log(format("CARS junction %d when released: ", j.id) + game::standingCars(j, kArea));
+#endif
     } else if (stuck && now >= w.reportAt) {
         w.reportAt = now + kReportEvery;
+#ifndef JUNCTION_PENGVIN
         log(format("CARS junction %d while stuck: ", j.id) + game::standingCars(j, kArea));
+#endif
         log(format("junction %d now: ", j.id) + j.line());
     }
 }
@@ -222,7 +235,9 @@ void Mod::reset() {
 
 void Mod::unload() {
     fix_.letGo(ours());
+#ifndef JUNCTION_PENGVIN
     if (inputOwner_) inputOwnerPop(inputOwner_);
+#endif
 }
 
 // ---- every frame ------------------------------------------------------------------------------------------------
@@ -234,12 +249,14 @@ void Mod::frame() {
         configAt_ = 0;
     }
     now_ = now;
+#ifndef JUNCTION_PENGVIN
     if (now >= configAt_) {
         configAt_ = now + kConfigEvery;
         readConfig();
     }
     if (debug_) handleKeys();
     else keys_.clear();
+#endif
 
     Vec player;
     if (!game::playerPosition(&player)) return;
@@ -259,9 +276,12 @@ void Mod::frame() {
         anyStuck_ = false;
     }
     if (close) fix_.run(ours(), now);
+#ifndef JUNCTION_PENGVIN
     if (debug_) draw(player, now);
+#endif
 }
 
+#ifndef JUNCTION_PENGVIN
 void Mod::draw(const Vec& player, int now) {
     if (near_ && now >= snapshotAt_) {
         snapshotAt_ = now + kReportEvery;
@@ -289,3 +309,4 @@ void Mod::draw(const Vec& player, int now) {
     if (menu_.isOpen()) overlay::addMenu(rows, menu_, numLock_);
     overlay::drawPanel(rows);
 }
+#endif
